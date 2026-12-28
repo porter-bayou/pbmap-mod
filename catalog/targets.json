@@ -1,0 +1,5 @@
+{
+  "version": "0.1.0",
+  "default": "neo-1.21.1-atm10",
+  "targets": ["neo-1.21.1-atm10", "neo-26.1.2-atm11"]
+}

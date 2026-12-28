@@ -1,0 +1,12 @@
+{
+  "minecraft": "1.21.1",
+  "mappings": "mojang:1.21.1",
+  "neoforge": "21.1.268",
+  "java": 21,
+  "pack": {
+    "name": "All the Mods 10",
+    "version": "8.7",
+    "serverFile": 10130202,
+    "sha256": "328782f79b5d7c98bf7b80954f4d6f5be5539a8172c305c5de536d2fe01b9960"
+  }
+}

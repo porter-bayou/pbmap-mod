@@ -1,0 +1,13 @@
+{
+  "minecraft": "26.1.2",
+  "mappings": null,
+  "neoforge": "26.1.2.130",
+  "java": 25,
+  "pack": {
+    "name": "All the Mods 11",
+    "version": "1.0.0",
+    "projectId": 1148445,
+    "clientFile": 10472650,
+    "clientSha256": "8b17c0580a8a62f5671f47fc38d8ba8650ec6fbe414e13d2b1995f60bdf88cc7"
+  }
+}

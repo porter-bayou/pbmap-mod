@@ -1,0 +1,49 @@
+# Build output
+/build/
+/out/
+.gradle/
+__pycache__/
+*.pyc
+*.class
+*.jar
+*.zip
+*.tar
+*.tar.*
+*.tgz
+*.7z
+
+# Keys and credentials. .pbmap-share holds the key that manages an installation's shared map.
+.pbmap-share/
+.env
+.env.*
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+
+# Servers, worlds and recordings
+/run/
+/runs/
+/world/
+*.mca
+*.jfr
+*.hprof
+*.log
+*.log.gz
+hs_err_pid*
+
+# Local tool state
+.DS_Store
+.ruff_cache/
+.venv/
+.idea/
+.vscode/
+*.iml
+.claude/
+.codex/
+.omp/

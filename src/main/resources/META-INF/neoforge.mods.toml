@@ -1,0 +1,29 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "LGPL-3.0-only"
+
+[[mods]]
+modId = "pbmap"
+version = "${version}"
+displayName = "Porter Bayou Map"
+authors = "Porter Bayou"
+description = '''
+Lists the structures the game would place in an area without generating it, and says which of them are certain.
+'''
+
+[[mixins]]
+config = "pbmap.mixins.json"
+
+[[dependencies.pbmap]]
+modId = "minecraft"
+type = "required"
+versionRange = "[${minecraft}]"
+ordering = "NONE"
+side = "SERVER"
+
+[[dependencies.pbmap]]
+modId = "neoforge"
+type = "required"
+versionRange = "[${neoforge}]"
+ordering = "NONE"
+side = "SERVER"
