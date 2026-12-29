@@ -12,8 +12,8 @@ __pycache__/
 *.tgz
 *.7z
 
-# Keys and credentials. .pbmap-share holds the key that manages an installation's shared map.
-.pbmap-share/
+# Keys and credentials. pbmap-share holds the key that manages a world's shared map.
+pbmap-share/
 .env
 .env.*
 *.pem

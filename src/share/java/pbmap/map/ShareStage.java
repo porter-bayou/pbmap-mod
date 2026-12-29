@@ -7,7 +7,6 @@ record ShareStage(String text, int done, int total) {
     private static final int BAR_CELLS = 20;
     static final ShareStage QUEUED = new ShareStage("Waiting to start…"),
             CHECKING = new ShareStage("Checking the shared map…"),
-            VERIFYING = new ShareStage("Waiting for you to verify the upload."),
             SETTLING = new ShareStage("Waiting for an earlier upload to finish."),
             UPLOADING = new ShareStage("Uploading…"),
             REVOKING = new ShareStage("Revoking the shared map…");

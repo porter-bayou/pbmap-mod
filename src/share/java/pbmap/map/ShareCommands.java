@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.time.Instant;
@@ -17,6 +16,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
@@ -29,29 +29,41 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
-import net.neoforged.fml.loading.FMLPaths;
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class ShareCommands {
     private static final int DEFAULT_SIDE = 8;
     /** The receiver allows 90 seconds for the challenge, 30 for the body and 12 for validation. */
     private static final int UPLOAD_LIFETIME_SECONDS = 150;
+    /** The receiver deletes an unchecked map 30 minutes after its upload, which is 30 minutes before its refreshAt. */
+    private static final int HELD_LAPSE_SECONDS = 1800;
     private static final String INCOMPLETE = "PBMap could not complete the request. Run the same command again to retry.";
     private static final String CHANGED = "The shared map changed during the check. Run the same command again.";
-    enum Action { SHARE, UPDATE, GENERATE, REVOKE, STOP, PROGRESS }
+    private static final String NO_MAP = "No shared map exists. Run /pbmap share to create one.";
+    enum Action { SHARE, GENERATE, REVOKE, STOP, PROGRESS }
+    /** Side 0 keeps the current coverage. */
     record Request(Action action, int side, Snapshot.Selection area) {
         Request(Action action, int side) { this(action, side, null); }
     }
     @FunctionalInterface interface Start { int run(CommandSourceStack source, Request request); }
     @FunctionalInterface interface Pause { void run() throws InterruptedException; }
-    @FunctionalInterface interface Capture { byte[] run(Consumer<ShareStage> progress) throws IOException; }
-    private static final class NotApproved extends IOException {
-        private static final long serialVersionUID = 1L;
+    @FunctionalInterface interface Capture { byte[] run(Snapshot.Coverage coverage, Consumer<ShareStage> progress) throws IOException; }
+    @FunctionalInterface interface Draw {
+        byte[] run(ServerLevel level, Snapshot.Coverage coverage, BooleanSupplier stopping, IntConsumer progress) throws IOException;
     }
+    @FunctionalInterface private interface Work { Component run() throws IOException, GeneralSecurityException, InterruptedException; }
+    private final Function<KeyPair, ShareClient> clients;
+    private final Draw draw;
     private volatile Job running;
     private Job pendingRevoke;
     private boolean committing;
     private volatile MinecraftServer active;
+
+    public ShareCommands() { this(ShareClient::new, Snapshot::capture); }
+
+    ShareCommands(Function<KeyPair, ShareClient> clients, Draw draw) {
+        this.clients = clients;
+        this.draw = draw;
+    }
 
     final class Job extends Thread {
         private final Action action;
@@ -92,11 +104,10 @@ public final class ShareCommands {
 
     static LiteralArgumentBuilder<CommandSourceStack> commands(Start start) {
         return Commands.literal("pbmap").requires(source -> source.hasPermission(4))
-                .then(Commands.literal("share").executes(c -> start.run(c.getSource(), new Request(Action.SHARE, DEFAULT_SIDE))))
-                .then(Commands.literal("update").executes(c -> start.run(c.getSource(), new Request(Action.UPDATE, 0)))
+                .then(Commands.literal("share").executes(c -> start.run(c.getSource(), new Request(Action.SHARE, 0)))
                         .then(Commands.argument("tiles", IntegerArgumentType.integer(1, Snapshot.MAX_SIDE))
                                 .executes(c -> start.run(c.getSource(),
-                                        new Request(Action.UPDATE, IntegerArgumentType.getInteger(c, "tiles"))))))
+                                        new Request(Action.SHARE, IntegerArgumentType.getInteger(c, "tiles"))))))
                 .then(Commands.literal("generate").then(corner("x1").then(corner("z1").then(corner("x2").then(corner("z2")
                         .executes(c -> generate(c, start)))))))
                 .then(Commands.literal("progress").executes(c -> start.run(c.getSource(), new Request(Action.PROGRESS, 0))))
@@ -127,9 +138,8 @@ public final class ShareCommands {
         var requester = requester(source);
         if (request.action() == Action.PROGRESS) {
             var report = report(requester);
-            if (source.source instanceof ServerPlayer player) {
-                if (player.acceptsSuccess() && !source.isSilent()) player.displayClientMessage(report, true);
-            } else source.sendSuccess(() -> report, false);
+            if (!(source.source instanceof ServerPlayer player)) reply(source, report);
+            else if (!source.isSilent()) player.displayClientMessage(report, true);
             return 1;
         }
         boolean stop = request.action() == Action.STOP;
@@ -142,17 +152,42 @@ public final class ShareCommands {
         var server = source.getServer();
         ServerLevel level = server.overworld();
         if (active != server || !server.isRunning() || level == null) return fail(source, "The overworld is not ready.");
+        Path folder = server.getWorldPath(LevelResource.ROOT).resolve("pbmap-share");
+        if (stop || request.action() == Action.REVOKE) {
+            if (!submit(request.action(), requester, job -> finish(source, request, job, () -> stop ? sharing(folder, clients)
+                    : revoke(folder, clients, () -> pause(source, job, "An earlier upload may still finish. PBMap will check again in "
+                            + UPLOAD_LIFETIME_SECONDS + " seconds."), () -> beginCommit(level), job::enter)))) return busy(source);
+            if (!stop) reply(source, Chat.line(ShareStage.CHECKING.text()));
+            return 1;
+        }
+        if (running != null) return busy(source);
+        ShareIdentity identity;
+        ShareIdentity.State state;
+        try {
+            if (request.action() == Action.GENERATE && ShareIdentity.absent(folder)) return fail(source, NO_MAP);
+            identity = ShareIdentity.create(folder);
+            state = identity.state();
+        } catch (IOException | GeneralSecurityException | RuntimeException failure) {
+            return fail(source, INCOMPLETE);
+        }
+        boolean plain = requester == null;
+        long now = Instant.now().getEpochSecond();
+        if (state.tooSoon(now)) {
+            reply(source, tooSoon(state.upload(), now, identity.map(), plain));
+            return 0;
+        }
         var spawn = level.getSharedSpawnPos();
-        if (!submit(request.action(), requester, job -> {
-            var reply = run(source, level, spawn.getX(), spawn.getZ(), request, job);
-            job.ended = true;
-            say(source, reply);
-        })) return fail(source, running.action == Action.STOP
-                ? "Already checking whether a map is shared. Try again in a moment."
-                : "A sharing request is already running.");
-        if (!stop && request.action() != Action.SHARE)
-            source.sendSuccess(() -> accepted(request, requester == null), false);
+        submit(request.action(), requester, job -> finish(source, request, job,
+                () -> update(source, level, spawn.getX(), spawn.getZ(), request, identity, job)));
+        boolean first = request.action() == Action.SHARE && state.published() == null;
+        reply(source, state.unchecked() ? started(ShareStage.CHECKING.text() + " ", identity.map(), plain)
+                : started(first, identity.map(), plain));
         return 1;
+    }
+
+    private int busy(CommandSourceStack source) {
+        return fail(source, running.action == Action.STOP ? "Already checking whether a map is shared. Try again in a moment."
+                : "A sharing request is already running.");
     }
 
     /** Another operator's request looks the same as no request. */
@@ -170,10 +205,9 @@ public final class ShareCommands {
             running = next;
             next.start();
         } else {
-            // Revoke gets the identity lock next. An update cannot recreate a deleted ID,
-            // but a first share already sent must settle before we look up its new ID.
+            // An upload that was already sent must settle first, because it would create the map again after the revoke.
             pendingRevoke = next;
-            if (running.action != Action.STOP && (!committing || running.action != Action.SHARE)) running.cancel();
+            if (running.action != Action.STOP && !committing) running.cancel();
         }
         return true;
     }
@@ -185,30 +219,21 @@ public final class ShareCommands {
         if (running != null) running.start();
     }
 
-    private Component run(CommandSourceStack source, ServerLevel level, int x, int z, Request request, Job job) {
+    private void finish(CommandSourceStack source, Request request, Job job, Work work) {
+        var reply = outcome(request, work);
+        job.ended = true;
+        say(source, job.requester, reply);
+    }
+
+    private static Component outcome(Request request, Work work) {
         try {
-            Path game = FMLPaths.GAMEDIR.get().toRealPath();
-            Path world = source.getServer().getWorldPath(LevelResource.ROOT).toRealPath();
-            Path root = game.resolve(".pbmap-share");
-            if (root.startsWith(world)) throw new IOException();
-            if (request.action() == Action.STOP) return sharing(root, ShareClient::new);
-            // lint-ok: tick-thread-blocking-io run executes on the sharing job's worker, not the command thread.
-            var directoryKey = java.nio.file.Files.readAttributes(world, BasicFileAttributes.class).fileKey();
-            String fingerprint = Stamp.sha256((world + "\n" + directoryKey + "\n" + level.getSeed()).getBytes(UTF_8));
-            try (var identity = ShareIdentity.open(root)) {
-                return operate(source, level, x, z, request, fingerprint, identity, job);
-            }
+            return work.run();
         } catch (CancellationException | InterruptedException | StorageWait.Stopped stopped) {
             return Chat.line("Sharing request stopped.");
         } catch (Snapshot.TooLarge tooLarge) {
             return Chat.line(tooLarge(request));
         } catch (ShareClient.Failure failure) {
             return Chat.line(switch (failure.status) {
-                case 401 -> request.action() == Action.SHARE ? INCOMPLETE
-                        : "Sharing is not active. Run /pbmap share to create a shared map or get the link to an existing one.";
-                case 404 -> request.action() == Action.SHARE
-                        ? "Verification expired. Run /pbmap share to try again."
-                        : "The shared map no longer exists. Run /pbmap share to create a new one.";
                 case 409, 429 -> "PBMap cannot make that change yet. Try again later.";
                 case 413 -> tooLarge(request);
                 default -> INCOMPLETE;
@@ -219,16 +244,17 @@ public final class ShareCommands {
     }
 
     private static String tooLarge(Request request) {
-        return request.action() == Action.SHARE ? "This map is too large to share."
+        return request.action() == Action.SHARE && request.side() == 0 ? "This map is too large to share."
                 : "This snapshot is too large. Try again with fewer tiles.";
     }
 
-    /** Whether this installation shares a map, without creating an identity or asking for approval. */
-    static Component sharing(Path root, Function<KeyPair, ShareClient> clients) throws InterruptedException {
-        if (!ShareIdentity.absent(root)) try (var identity = ShareIdentity.open(root)) {
-            var settled = Instant.now().minusSeconds(UPLOAD_LIFETIME_SECONDS);
-            if (live(clients.apply(identity.key)) != null)
-                return Chat.line("This installation is still sharing a map. Run /pbmap revoke to stop sharing it.");
+    /** Whether this world shares a map, without creating a key. */
+    static Component sharing(Path folder, Function<KeyPair, ShareClient> clients) throws InterruptedException {
+        if (!ShareIdentity.absent(folder)) try {
+            var identity = ShareIdentity.open(folder);
+            var settled = settled();
+            if (clients.apply(identity.key).status() != null)
+                return Chat.line("This world is still sharing a map. Run /pbmap revoke to stop sharing it.");
             if (identity.unanswered(settled)) return Chat.line("An earlier upload may still finish. Run /pbmap stop again in "
                     + UPLOAD_LIFETIME_SECONDS + " seconds to check.");
         } catch (IOException | GeneralSecurityException | RuntimeException failure) {
@@ -237,62 +263,91 @@ public final class ShareCommands {
         return Chat.line("Not sharing anything currently 👍");
     }
 
-    private static ShareClient.Link live(ShareClient client) throws IOException, GeneralSecurityException, InterruptedException {
+    /** An upload sent before this time can no longer land. */
+    static Instant settled() { return Instant.now().minusSeconds(UPLOAD_LIFETIME_SECONDS); }
+
+    /** Delete the key last: a late upload could create the map again, and only this key can delete it. */
+    static Component revoke(Path folder, Function<KeyPair, ShareClient> clients, Pause pause, Runnable commit,
+                            Consumer<ShareStage> progress) throws IOException, GeneralSecurityException, InterruptedException {
+        if (ShareIdentity.absent(folder)) return Chat.line(NO_MAP);
+        var identity = ShareIdentity.open(folder);
+        var client = clients.apply(identity.key);
+        progress.accept(ShareStage.REVOKING);
+        var settled = settled();
+        boolean removed = remove(client, commit);
+        if (identity.unanswered(settled)) {
+            pause.run();
+            progress.accept(ShareStage.REVOKING);
+            removed |= remove(client, commit);
+        }
+        identity.delete();
+        return Chat.line(removed ? "Shared map revoked." : NO_MAP);
+    }
+
+    private static boolean remove(ShareClient client, Runnable commit) throws IOException, GeneralSecurityException, InterruptedException {
         try {
-            return client.status(url -> { throw new NotApproved(); });
-        } catch (NotApproved unapproved) {
-            // The receiver asks for approval only when this installation has no live map.
-            return null;
+            client.revoke(commit);
+            return true;
+        } catch (ShareClient.Failure failure) {
+            if (failure.status != 404 || client.status() != null) throw failure;
+            return false;
         }
     }
 
-    /** Null when an older release did not record which tiles a selection would be added to. */
-    static Snapshot.Coverage coverage(Request request, ShareIdentity.Shared prior, int spawnX, int spawnZ) throws Snapshot.TooLarge {
-        var shared = prior == null ? null : prior.coverage();
+    /** Null when there is no record of the tiles that a selection would be added to. */
+    static Snapshot.Coverage coverage(Request request, ShareIdentity.State state, ShareClient.Upload current, int spawnX, int spawnZ)
+            throws Snapshot.TooLarge {
+        var shared = state.covered(current);
         if (request.action() == Action.GENERATE) return shared == null ? null : shared.with(request.area());
         if (request.side() == 0 && shared != null) return shared;
-        int side = request.side() == 0 ? prior.side() : request.side();
+        if (request.side() == 0 && state.pending() != null) return state.pending();
+        int side = request.side() == 0 ? DEFAULT_SIDE : request.side();
         return new Snapshot.Coverage(Snapshot.Scope.around(spawnX, spawnZ, side));
     }
 
-    /** Outlast an unanswered upload of different coverage. False when the map changed in the meantime. */
-    static boolean settle(ShareIdentity identity, ShareClient client, String world, ShareClient.Link current,
-                          ShareIdentity.Shared prior, Snapshot.Coverage coverage, Pause pause)
+    /**
+     * Outlast an unanswered upload of different coverage. False when the map changed in the meantime.
+     * An upload sent before settled, which must predate current, can no longer land.
+     */
+    static boolean settle(ShareIdentity identity, ShareClient client, ShareClient.Upload current, Instant settled,
+                          Snapshot.Coverage coverage, Pause pause)
             throws IOException, GeneralSecurityException, InterruptedException {
-        if (identity.earlier(world, current, coverage) != ShareIdentity.Earlier.OTHER) return true;
-        pause.run();
-        if (!Objects.equals(client.status(null), current)) return false;
-        identity.discard(world, current, prior);
+        var state = identity.state();
+        if (!state.mayLand(current) || coverage.equals(state.pending())) return true;
+        if (identity.unanswered(settled)) {
+            pause.run();
+            var latest = client.status();
+            if (latest == null ? current != null : !latest.same(current)) return false;
+        }
+        identity.discard();
         return true;
     }
 
-    /** Predict before asking for verification, because its link expires. Returns the reply that ends the request. */
-    static Component share(ShareIdentity identity, ShareClient client, String world, Snapshot.Coverage coverage,
-                           Capture capture, ShareClient.Activation verify, Pause pause, Runnable commit,
-                           Consumer<String> announce, Consumer<ShareStage> progress)
+    /** Create or refresh the map. Returns the reply that ends the request. */
+    static Component update(ShareIdentity identity, ShareClient client, Request request, int spawnX, int spawnZ, boolean plain,
+                            Consumer<Component> announce, Capture capture, Pause pause, Runnable commit, Consumer<ShareStage> progress)
             throws IOException, GeneralSecurityException, InterruptedException {
-        var current = identity.bound() ? live(client) : null;
-        if (current == null) {
-            announce.accept("Generating your map…");
-            byte[] body = capture.run(progress);
-            current = client.status(url -> {
-                progress.accept(ShareStage.VERIFYING);
-                verify.open(url);
-            });
-            if (current == null) {
-                if (!settle(identity, client, world, null, null, coverage, pause)) return Chat.line(CHANGED);
-                return publish(identity, client, world, null, null, coverage, body, commit, progress);
-            }
+        var settled = settled();
+        var current = client.status();
+        if (current == null && request.action() == Action.GENERATE) return Chat.line(NO_MAP);
+        var state = identity.state();
+        var covered = state.covered(current);
+        long now = Instant.now().getEpochSecond();
+        if (current != null) {
+            if (!current.equals(state.upload())) identity.record(new ShareIdentity.State(current, covered, null));
+            if (current.held()) return mapLink("Open the link within " + minutes(current.refreshAt() - HELD_LAPSE_SECONDS - now)
+                    + " to finish sharing your map. ", identity.map(), plain);
+            if (current.refreshAt() > now) return tooSoon(current, now, identity.map(), plain);
         }
-        return existing(identity.shared(world, current), client, current);
-    }
-
-    static Component publish(ShareIdentity identity, ShareClient client, String world, ShareClient.Link current,
-                             ShareIdentity.Shared prior, Snapshot.Coverage coverage, byte[] body, Runnable commit,
-                             Consumer<ShareStage> progress) throws IOException, GeneralSecurityException, InterruptedException {
+        var coverage = coverage(request, state, current, spawnX, spawnZ);
+        if (coverage == null) return Chat.line("PBMap has no record of the area that this map covers. "
+                + "Run /pbmap share first. You can add this area an hour after that.");
+        if (state.unchecked()) announce.accept(started(current == null, identity.map(), plain));
+        if (!settle(identity, client, current, settled, coverage, pause)) return Chat.line(CHANGED);
+        byte[] body = capture.run(coverage, progress);
         progress.accept(ShareStage.UPLOADING);
-        var published = upload(identity, client, world, current, prior, coverage, body, commit);
-        return mapLink(current == null ? "Your map is ready: " : "Your map is updated: ", client.view(published));
+        upload(identity, client, current, covered, coverage, body, commit);
+        return mapLink(current == null ? "Your map is ready: " : "Your map is updated: ", identity.map(), plain);
     }
 
     static IntConsumer steps(int total, Consumer<ShareStage> progress) {
@@ -300,79 +355,44 @@ public final class ShareCommands {
         return done -> progress.accept(ShareStage.predicting(done, total));
     }
 
-    private static ShareClient.Link upload(ShareIdentity identity, ShareClient client, String world, ShareClient.Link current,
-                                           ShareIdentity.Shared prior, Snapshot.Coverage coverage, byte[] body, Runnable commit)
+    static void upload(ShareIdentity identity, ShareClient client, ShareClient.Upload current, Snapshot.Coverage covered,
+                       Snapshot.Coverage coverage, byte[] body, Runnable commit)
             throws IOException, GeneralSecurityException, InterruptedException {
-        boolean retry = identity.earlier(world, current, coverage) == ShareIdentity.Earlier.SAME;
-        ShareClient.Link published;
+        boolean retry = identity.state().mayLand(current);
+        ShareClient.Upload published;
         try {
-            published = client.publish(current == null ? null : current.id(), body, () -> {
+            published = client.publish(body, () -> {
                 commit.run();
-                try { identity.bind(world, current, prior, coverage); }
+                try { identity.record(new ShareIdentity.State(current, covered, coverage)); }
                 catch (IOException failure) { throw new UncheckedIOException(failure); }
             });
         } catch (ShareClient.Failure failure) {
             // A refused retry says nothing about the first attempt, which may have landed and caused the refusal.
-            if (!retry && failure.status >= 400 && failure.status < 500 && failure.status != 408)
-                identity.discard(world, current, prior);
+            if (!retry && failure.status >= 400 && failure.status < 500 && failure.status != 408) identity.discard();
             throw failure;
         }
-        identity.bind(world, published, new ShareIdentity.Shared(0, coverage), null);
-        return published;
+        identity.record(new ShareIdentity.State(published, coverage, null));
     }
 
-    static Component existing(ShareIdentity.Shared prior, ShareClient client, ShareClient.Link current) {
-        return prior == null ? Chat.line("This installation already shares another world. Run /pbmap revoke first.")
-                : mapLink("This world already has a shared map: ", client.view(current));
-    }
-
-    private Component operate(CommandSourceStack source, ServerLevel level, int x, int z, Request request,
-                              String fingerprint, ShareIdentity identity, Job job)
+    private Component update(CommandSourceStack source, ServerLevel level, int x, int z, Request request, ShareIdentity identity, Job job)
             throws IOException, GeneralSecurityException, InterruptedException {
-        Action action = request.action();
-        var client = new ShareClient(identity.key);
-        boolean console = job.requester == null;
+        boolean plain = job.requester == null;
         Consumer<ShareStage> progress = stage -> {
             job.enter(stage);
-            if (console && stage.logged()) tell(source, job, stage.line());
+            if (plain && stage.logged()) tell(source, job, stage.line());
         };
-        Pause pause = () -> {
-            progress.accept(ShareStage.SETTLING);
-            say(source, Chat.line("An earlier upload with a different area may still finish. "
-                    + "PBMap will check again in " + UPLOAD_LIFETIME_SECONDS + " seconds. Run /pbmap stop to cancel."));
-            TimeUnit.SECONDS.sleep(UPLOAD_LIFETIME_SECONDS);
-            progress.accept(ShareStage.CHECKING);
-        };
-        if (action == Action.SHARE) {
-            var coverage = coverage(request, null, x, z);
-            var label = "Verify to upload (" + ShareClient.ACTIVATION_MINUTES + " min)";
-            ShareClient.Activation verify = url -> tell(source, job, console
-                    ? Chat.line(label + ": " + url)
-                    : Chat.line("").append(link(label, url)));
-            return share(identity, client, fingerprint, coverage, capture(level, coverage), verify, pause,
-                    () -> beginCommit(level), text -> say(source, started(text, console)), progress);
-        }
-        var current = client.status(null);
-        if (current == null) return Chat.line("No shared map exists. Run /pbmap share to create one.");
-        if (action == Action.REVOKE) {
-            progress.accept(ShareStage.REVOKING);
-            client.revoke(current.id(), () -> beginCommit(level));
-            return Chat.line("Shared map revoked.");
-        }
-        var prior = identity.shared(fingerprint, current);
-        if (prior == null) return existing(null, client, current);
-        var coverage = coverage(request, prior, x, z);
-        if (coverage == null) return Chat.line("An earlier PBMap version shared this map without recording its exact area. "
-                + "Run /pbmap update first. You can add this area an hour after that update.");
-        if (current.refreshAt() > Instant.now().getEpochSecond())
-            return Chat.line("This map can be updated after " + Instant.ofEpochSecond(current.refreshAt()) + ".");
-        if (!settle(identity, client, fingerprint, current, prior, coverage, pause)) return Chat.line(CHANGED);
-        byte[] body = capture(level, coverage).run(progress);
-        return publish(identity, client, fingerprint, current, prior, coverage, body, () -> beginCommit(level), progress);
+        return update(identity, clients.apply(identity.key), request, x, z, plain, text -> say(source, job.requester, text),
+                (coverage, shown) -> draw.run(level, coverage, () -> stopping(level), steps(coverage.count(), shown)),
+                () -> pause(source, job, "An earlier upload with a different area may still finish. PBMap will check again in "
+                        + UPLOAD_LIFETIME_SECONDS + " seconds. Run /pbmap stop to cancel."),
+                () -> beginCommit(level), progress);
     }
 
-    private Capture capture(ServerLevel level, Snapshot.Coverage coverage) {
-        return progress -> Snapshot.capture(level, coverage, () -> stopping(level), steps(coverage.count(), progress));
+    private void pause(CommandSourceStack source, Job job, String reason) throws InterruptedException {
+        job.enter(ShareStage.SETTLING);
+        say(source, job.requester, Chat.line(reason));
+        TimeUnit.SECONDS.sleep(UPLOAD_LIFETIME_SECONDS);
+        job.enter(ShareStage.CHECKING);
     }
 
     private boolean stopping(ServerLevel level) {
@@ -392,21 +412,27 @@ public final class ShareCommands {
         if (running != null) running.cancel();
     }
 
-    static Component accepted(Request request, boolean console) {
-        if (request.action() == Action.REVOKE) return started(ShareStage.CHECKING.text(), true);
-        return started(request.side() == 0 ? "Updating map…"
-                : "Updating map and removing areas added with /pbmap generate…", console);
+    /** The console prints progress on its own and cannot click. */
+    static Component started(boolean first, URI map, boolean plain) {
+        return started(first ? "Generating your map… " : "Updating map… ", map, plain);
     }
 
-    /** The console prints progress on its own and cannot click. */
-    static Component started(String text, boolean plain) {
-        var line = Chat.line(text);
-        return plain ? line : line.append(" ")
+    private static Component started(String stem, URI map, boolean plain) {
+        return plain ? Chat.line(stem + map) : Chat.line(stem).append(link("Open map", map)).append(" | ")
                 .append(click("Check progress", new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/pbmap progress")));
     }
 
-    private static Component mapLink(String label, URI url) {
-        return Chat.line(label).append(link(url.toString(), url));
+    private static Component tooSoon(ShareClient.Upload upload, long now, URI map, boolean plain) {
+        return mapLink("You can update your map again in " + minutes(upload.refreshAt() - now) + ". ", map, plain);
+    }
+
+    private static String minutes(long seconds) {
+        long minutes = Math.max(1, Math.ceilDiv(seconds, 60));
+        return minutes == 1 ? "1 minute" : minutes + " minutes";
+    }
+
+    private static Component mapLink(String label, URI map, boolean plain) {
+        return plain ? Chat.line(label + map) : Chat.line(label).append(link("Open map", map));
     }
 
     private static Component link(String label, URI url) {
@@ -417,24 +443,31 @@ public final class ShareCommands {
         return Component.literal(label).setStyle(Style.EMPTY.withUnderlined(true).withClickEvent(event));
     }
 
-    /** Only while the job is live, and only to the operator who ran the command. A respawn replaces the player object. */
+    /** The console's own progress, only while the job is live. */
     private void tell(CommandSourceStack source, Job job, Component text) {
         var server = source.getServer();
         server.execute(() -> {
-            if (active != server || running != job || job.ended) return;
-            if (job.requester == null) {
-                source.sendSuccess(() -> text, false);
-                return;
-            }
-            var player = server.getPlayerList().getPlayer(job.requester);
-            if (player != null && player.hasPermissions(4)) player.displayClientMessage(text, false);
+            if (active == server && running == job && !job.ended) reply(source, text);
         });
     }
 
-    private void say(CommandSourceStack source, Component text) {
-        source.getServer().execute(() -> {
-            if (active == source.getServer()) source.sendSuccess(() -> text, false);
+    /** Only to the operator who ran the command. A respawn replaces the player object. */
+    private void say(CommandSourceStack source, UUID requester, Component text) {
+        var server = source.getServer();
+        server.execute(() -> {
+            if (active != server) return;
+            if (requester == null) {
+                reply(source, text);
+                return;
+            }
+            var player = server.getPlayerList().getPlayer(requester);
+            if (player != null && player.hasPermissions(4) && !source.isSilent()) player.sendSystemMessage(text);
         });
+    }
+
+    /** Unlike sendSuccess, this reaches a player when the sendCommandFeedback gamerule is false. */
+    private static void reply(CommandSourceStack source, Component text) {
+        if (!source.isSilent()) source.source.sendSystemMessage(text);
     }
 
     private static int fail(CommandSourceStack source, String message) {

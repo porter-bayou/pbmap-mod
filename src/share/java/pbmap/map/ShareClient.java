@@ -24,30 +24,29 @@ import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 final class ShareClient {
-    private static final Pattern ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]");
     private static final Base64.Encoder URL64 = Base64.getUrlEncoder().withoutPadding();
     private static final HttpClient HTTP = HttpClient.newBuilder().proxy(ProxySelector.of(null))
             .connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
     private static final byte[] EMPTY = {};
     private static final String JSON = "application/json", BINARY = "application/octet-stream";
-    private static final long REQUEST_NS = TimeUnit.SECONDS.toNanos(25);
-    static final int ACTIVATION_MINUTES = 30;
-    private final URI api, site;
-    private final KeyPair identity;
+    private static final Duration TIMEOUT = Duration.ofSeconds(25);
+    private final URI api;
+    private final KeyPair key;
+    private final String id;
 
-    ShareClient(KeyPair identity) {
-        this(identity, URI.create("https://maps.porterbayou.com"), URI.create("https://porterbayou.com"));
-    }
+    ShareClient(KeyPair key) { this(key, URI.create("https://maps.porterbayou.com")); }
 
-    ShareClient(KeyPair identity, URI api, URI site) {
-        this.identity = identity;
+    ShareClient(KeyPair key, URI api) {
+        this.key = key;
         this.api = api;
-        this.site = site;
+        id = ShareIdentity.mapId(key.getPublic().getEncoded());
     }
 
-    @FunctionalInterface interface Activation { void open(URI link) throws IOException; }
-    record Link(String id, long expiresAt, long refreshAt) {}
+    /** One accepted upload. Passing the human check changes held, not the upload. */
+    record Upload(long refreshAt, boolean held) {
+        boolean same(Upload other) { return other != null && refreshAt == other.refreshAt; }
+    }
 
     static final class Failure extends IOException {
         private static final long serialVersionUID = 1L;
@@ -55,29 +54,25 @@ final class ShareClient {
         Failure(int status) { this.status = status; }
     }
 
-    static boolean validId(String id) { return ID.matcher(id).matches(); }
-    URI view(Link link) { return site.resolve("/atm-map?id=" + link.id()); }
-
-    Link status(Activation activation) throws IOException, InterruptedException, GeneralSecurityException {
-        JsonObject json = signed("/v1/status", EMPTY, JSON, activation, null);
-        return json.size() == 0 ? null : link(json);
+    /** Null when this key has no map. */
+    Upload status() throws IOException, InterruptedException, GeneralSecurityException {
+        JsonObject json = signed("/v1/status", EMPTY, JSON, null);
+        return json.size() == 0 ? null : upload(json);
     }
 
-    Link publish(String id, byte[] body, Runnable beforeSend) throws IOException, InterruptedException, GeneralSecurityException {
-        Link result = link(signed(id == null ? "/v1/share" : "/v1/update/" + id, body, BINARY, null, beforeSend));
-        if (id != null && !id.equals(result.id())) throw new IOException();
-        return result;
+    Upload publish(byte[] body, Runnable beforeSend) throws IOException, InterruptedException, GeneralSecurityException {
+        return upload(signed("/v1/share", body, BINARY, beforeSend));
     }
 
-    void revoke(String id, Runnable beforeSend) throws IOException, InterruptedException, GeneralSecurityException {
-        if (signed("/v1/revoke/" + id, EMPTY, JSON, null, beforeSend).size() != 0) throw new IOException();
+    void revoke(Runnable beforeSend) throws IOException, InterruptedException, GeneralSecurityException {
+        if (signed("/v1/revoke", EMPTY, JSON, beforeSend).size() != 0) throw new IOException();
     }
 
-    private JsonObject signed(String path, byte[] body, String contentType, Activation activation, Runnable beforeSend)
+    private JsonObject signed(String path, byte[] body, String contentType, Runnable beforeSend)
             throws IOException, InterruptedException, GeneralSecurityException {
-        String nonce = nonce(activation);
+        String nonce = nonce();
         Signature signer = Signature.getInstance("Ed25519");
-        signer.initSign(identity.getPrivate());
+        signer.initSign(key.getPrivate());
         signer.update(("PBMap/1\n" + path + "\n" + nonce + "\n" + Stamp.sha256(body)).getBytes(StandardCharsets.UTF_8));
         var signed = HttpRequest.newBuilder(api.resolve(path))
                 .header("X-PBMap-Nonce", nonce).header("X-PBMap-Signature", URL64.encodeToString(signer.sign()));
@@ -85,60 +80,25 @@ final class ShareClient {
         return post(signed, body, contentType);
     }
 
-    private JsonObject challenge() throws IOException, InterruptedException {
-        var key = new JsonObject();
-        key.addProperty("key", URL64.encodeToString(identity.getPublic().getEncoded()));
-        return post(HttpRequest.newBuilder(api.resolve("/v1/challenge")), key.toString().getBytes(StandardCharsets.UTF_8), JSON);
-    }
-
-    private String nonce(Activation activation) throws IOException, InterruptedException {
-        JsonObject json = challenge();
-        if (json.has("nonce")) return token(json, "nonce");
-        String code = token(json, "activation");
-        if (activation == null) throw new Failure(401);
-        long until = System.nanoTime() + TimeUnit.MINUTES.toNanos(ACTIVATION_MINUTES);
-        activation.open(site.resolve("/atm-map?sharing=activate#activate=" + code));
-        awaitApproval(api.resolve("/v1/activation/" + code), until, TimeUnit.SECONDS.toNanos(3));
-        return token(challenge(), "nonce");
-    }
-
-    /** The poll after the deadline only collects an approval that the receiver accepted before it. */
-    static void awaitApproval(URI poll, long until, long interval) throws IOException, InterruptedException {
-        boolean last;
-        do {
-            TimeUnit.NANOSECONDS.sleep(interval);
-            long left = until - System.nanoTime();
-            last = left <= 0;
-            JsonObject state;
-            try {
-                state = request(HttpRequest.newBuilder(poll).GET(), last ? REQUEST_NS : Math.min(left, REQUEST_NS));
-            } catch (IOException failure) {
-                // Only repeat the read, never the challenge, a signed write or a malformed reply.
-                if (failure.getCause() instanceof TimeoutException || failure.getCause() instanceof IOException) continue;
-                if (failure instanceof Failure http && switch (http.status) {
-                    case 408, 429, 500, 502, 503, 504 -> true;
-                    default -> false;
-                }) continue;
-                throw failure;
-            }
-            var active = state.getAsJsonPrimitive("active");
-            string(state, "siteKey");
-            if (active == null || !active.isBoolean()) throw new IOException();
-            if (active.getAsBoolean()) return;
-        } while (!last);
-        throw new Failure(404);
+    private String nonce() throws IOException, InterruptedException {
+        var challenge = new JsonObject();
+        challenge.addProperty("key", URL64.encodeToString(key.getPublic().getEncoded()));
+        try {
+            String nonce = string(post(HttpRequest.newBuilder(api.resolve("/v1/challenge")),
+                    challenge.toString().getBytes(StandardCharsets.UTF_8), JSON), "nonce");
+            if (!TOKEN.matcher(nonce).matches()) throw new IOException();
+            return nonce;
+        } catch (Failure failure) {
+            // Only a signed request can say that this key has no map.
+            if (failure.status == 404) throw new IOException(failure);
+            throw failure;
+        }
     }
 
     private static String string(JsonObject json, String key) throws IOException {
         var value = json.getAsJsonPrimitive(key);
         if (value == null || !value.isString()) throw new IOException();
         return value.getAsString();
-    }
-
-    private static String token(JsonObject json, String key) throws IOException {
-        String value = string(json, key);
-        if (!TOKEN.matcher(value).matches()) throw new IOException();
-        return value;
     }
 
     private static long seconds(JsonObject json, String field) throws IOException {
@@ -149,23 +109,20 @@ final class ShareClient {
         return seconds;
     }
 
-    private static Link link(JsonObject json) throws IOException {
-        String id = string(json, "id");
-        if (!validId(id)) throw new IOException();
-        return new Link(id, seconds(json, "expiresAt"), seconds(json, "refreshAt"));
+    private Upload upload(JsonObject json) throws IOException {
+        var held = json.getAsJsonPrimitive("held");
+        if (!string(json, "id").equals(id) || held == null || !held.isBoolean()) throw new IOException();
+        return new Upload(seconds(json, "refreshAt"), held.getAsBoolean());
     }
 
     private static JsonObject post(HttpRequest.Builder builder, byte[] body, String contentType)
             throws IOException, InterruptedException {
-        return request(builder.header("Content-Type", contentType).POST(HttpRequest.BodyPublishers.ofByteArray(body)), REQUEST_NS);
-    }
-
-    private static JsonObject request(HttpRequest.Builder builder, long timeout) throws IOException, InterruptedException {
-        builder.timeout(Duration.ofNanos(timeout)).header("Accept", JSON);
+        builder.timeout(TIMEOUT).header("Accept", JSON).header("Content-Type", contentType)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body));
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         var pending = HTTP.sendAsync(builder.build(), ignored -> new SmallReply());
         try {
-            var reply = pending.get(timeout, TimeUnit.NANOSECONDS);
+            var reply = pending.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
             int status = reply.statusCode();
             if (status < 200 || status >= 300) throw new Failure(status);
             String mime = reply.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].trim();
