@@ -10,7 +10,7 @@ import sdk
 
 def stage(destination, project):
     target = sdk.load_target('neo-1.21.1-atm10')
-    name = 'pbmap-share-' + target.id
+    name = 'contour-share-' + target.id
     source = sdk.BUILD / 'matrix' / name
     manifest = sdk.load(source / 'manifest.json')
     jar = source / 'mod.jar'
@@ -21,11 +21,11 @@ def stage(destination, project):
         sdk.require(sdk.sha256(sdk.ROOT / path) == digest, 'source changed since build: ' + path)
     mc, loader = target.metadata['minecraft'], target.metadata['neoforge']
     version = f'{target.version}+mc{mc}'
-    title = f'Porter Bayou Map {target.version} for All the Mods 10'
-    filename = f'pbmap-share-{version}-neoforge.jar'
-    notes = f'''Install this JAR on the server, not on each player's computer. It replaces other PBMap builds.
+    title = f'Porter Bayou Contour {target.version} for All the Mods 10'
+    filename = f'contour-{version}-neoforge.jar'
+    notes = f'''Install this JAR on the server, not on each player's computer. It replaces other Contour builds.
 This version supports All the Mods 10 versions 8.7 and 8.8 on Minecraft {mc} and NeoForge {loader}.
-Back up your world before installation. PBMap records the TerraBlender region order in `pbmap-regions.txt`
+Back up your world before installation. Contour records the TerraBlender region order in `contour-regions.txt`
 so that it can keep that order on future starts. It cannot reconstruct the order of earlier starts.
 
 Anyone with the link can see above-ground builds in the area that you share. The snapshot shows saved
@@ -33,32 +33,32 @@ surface colors where available and predicted terrain elsewhere. It also includes
 structure pins. The game may skip structures marked as possible. The snapshot does not include your seed,
 world save, player positions or exact spawn coordinates.
 
-As a level 4 operator, run `/pbmap share` in chat, in the server console or over RCON. The reply is your map
-link. PBMap then generates a map that covers 4,096 blocks per side around spawn, uploads it and tells you when
+As a level 4 operator, run `/contour share` in chat, in the server console or over RCON. The reply is your map
+link. Contour then generates a map that covers 4,096 blocks per side around spawn, uploads it and tells you when
 it is ready. The first time, the page checks that a person opened it. Open the link within 30 minutes of the
-upload. After that, run `/pbmap share` again.
+upload. After that, run `/contour share` again.
 
-To check the progress of your request, click `Check progress` in chat or run `/pbmap progress`. PBMap briefly
+To check the progress of your request, click `Check progress` in chat or run `/contour progress`. Contour briefly
 shows progress above the hotbar only when you ask for it, and only to the operator who made the request. The
 server console prints the progress of its own requests.
 
-Run `/pbmap share` again to refresh the whole shared area at the same link. Snapshots never refresh
+Run `/contour share` again to refresh the whole shared area at the same link. Snapshots never refresh
 automatically. You can refresh at most once an hour. The link expires 30 days after the last upload.
 
-To add land, open the map link, select tiles and copy the `/pbmap generate x1 z1 x2 z2` command. The upload
-starts when you run the command on the server. PBMap adds those tiles to the same link, refreshes the area
+To add land, open the map link, select tiles and copy the `/contour generate x1 z1 x2 z2` command. The upload
+starts when you run the command on the server. Contour adds those tiles to the same link, refreshes the area
 that you already share and counts this as a refresh. One command can add up to 256 tiles, and a map can hold
-up to 512. `/pbmap share 4` resets the shared area to 4 by 4 tiles around spawn and removes every area that you
+up to 512. `/contour share 4` resets the shared area to 4 by 4 tiles around spawn and removes every area that you
 added. The number is the width in 512-block tiles (1–16).
-If an upload ends without a reply, run the same command again. If you choose a different area instead, PBMap
+If an upload ends without a reply, run the same command again. If you choose a different area instead, Contour
 first waits 150 seconds for that upload.
 
-Run `/pbmap revoke` to delete the map and its link. The next `/pbmap share` makes a new link. Run `/pbmap stop`
-to cancel a request before its upload starts. `/pbmap stop` does not delete a shared map.
+Run `/contour revoke` to delete the map and its link. The next `/contour share` makes a new link. Run `/contour stop`
+to cancel a request before its upload starts. `/contour stop` does not delete a shared map.
 
-The link belongs to the world. Its key is the `pbmap-share` folder inside the world folder, so the link survives
+The link belongs to the world. Its key is the `contour-share` folder inside the world folder, so the link survives
 when you restore, move or rename the server. Anyone with a copy of that folder can replace or delete the map.
-Delete `pbmap-share` before you publish a world download or server pack.
+Delete `contour-share` before you publish a world download or server pack.
 '''
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(jar, destination / filename)

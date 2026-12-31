@@ -42,12 +42,12 @@ def witnesses(target, product, work):
     sdk.run([home / 'bin' / 'javac', *build.javac_flags(target.java), '-classpath', classpath, '-d', work, *tests],
             deadline=300)
     # The game's classes open a log file where they are run.
-    print(sdk.run([home / 'bin' / 'java', '-classpath', f'{work}{os.pathsep}{classpath}', 'pbmap.Witnesses'],
+    print(sdk.run([home / 'bin' / 'java', '-classpath', f'{work}{os.pathsep}{classpath}', 'contour.Witnesses'],
                   deadline=120, cwd=work), end='', flush=True)
     # Climate and noise witnesses need vanilla registries; patched bootstrap requires a running NeoForge loader.
     named = next(jar['path'] for jar in sdk.load(target.inputs)['game'] if jar['role'] == 'named')
     density = os.pathsep.join((str(work), str(target.libraries / named), classpath))
-    print(sdk.run([home / 'bin' / 'java', '-classpath', density, 'pbmap.Witnesses', 'density'],
+    print(sdk.run([home / 'bin' / 'java', '-classpath', density, 'contour.Witnesses', 'density'],
                   deadline=120, cwd=work), end='', flush=True)
 
 
@@ -55,7 +55,7 @@ def main():
     python_tests()
     home, _ = sdk.jdk(sdk.load_target().java)
     sdk.require(java_lint.check(sdk.ROOT, ('src/main', 'src/share'), java_home=home) == 0, 'Java lint failed')
-    with tempfile.TemporaryDirectory(prefix='pbmap-check-') as scratch:
+    with tempfile.TemporaryDirectory(prefix='contour-check-') as scratch:
         scratch = Path(scratch)
         first = build.build_all(scratch / 'first', include_share=True)
         reproducible(first, build.build_all(scratch / 'second', include_share=True))

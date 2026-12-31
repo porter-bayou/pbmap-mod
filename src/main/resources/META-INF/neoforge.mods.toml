@@ -3,25 +3,25 @@ loaderVersion = "[4,)"
 license = "LGPL-3.0-only"
 
 [[mods]]
-modId = "pbmap"
+modId = "contour"
 version = "${version}"
-displayName = "Porter Bayou Map"
+displayName = "Porter Bayou Contour"
 authors = "Porter Bayou"
 description = '''
 Lists the structures the game would place in an area without generating it, and says which of them are certain.
 '''
 
 [[mixins]]
-config = "pbmap.mixins.json"
+config = "contour.mixins.json"
 
-[[dependencies.pbmap]]
+[[dependencies.contour]]
 modId = "minecraft"
 type = "required"
 versionRange = "[${minecraft}]"
 ordering = "NONE"
 side = "SERVER"
 
-[[dependencies.pbmap]]
+[[dependencies.contour]]
 modId = "neoforge"
 type = "required"
 versionRange = "[${neoforge}]"

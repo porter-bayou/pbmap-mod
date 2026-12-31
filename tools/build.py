@@ -24,7 +24,7 @@ import sdk
 EPOCH = (1980, 1, 1, 0, 0, 0)
 MANIFEST = 'Manifest-Version: 1.0\r\n'
 SHARE_TARGET = 'neo-1.21.1-atm10'
-SHARE_ARTIFACT = f'pbmap-share-{SHARE_TARGET}'
+SHARE_ARTIFACT = f'contour-share-{SHARE_TARGET}'
 
 
 def javac_flags(release):
@@ -36,7 +36,7 @@ def sources(*roots):
 
 
 def product_name(target_id):
-    return f'pbmap-{target_id}'
+    return f'contour-{target_id}'
 
 
 def recipes(target_id, *, share=False):
@@ -44,15 +44,15 @@ def recipes(target_id, *, share=False):
     product = product_name(target_id)
     predictor = {
         'kind': 'product', 'file': 'mod.jar', 'sources': sources('src/main/java'), 'resources': 'src/main/resources',
-        'mixins': {'pbmap.mixins.json': 'pbmap/mixin'},
+        'mixins': {'contour.mixins.json': 'contour/mixin'},
     }
-    editions = {product: {**predictor, 'forbidden': ('java/net/http/', 'pbmap/Share', 'pbmap/map/Share',
-                                                   'pbmap/map/Snapshot')}}
+    editions = {product: {**predictor, 'forbidden': ('java/net/http/', 'contour/Share', 'contour/map/Share',
+                                                   'contour/map/Snapshot')}}
     if share and target_id == SHARE_TARGET:
-        entry = sdk.ROOT / 'src/main/java/pbmap/PbMap.java'
+        entry = sdk.ROOT / 'src/main/java/contour/Contour.java'
         editions[SHARE_ARTIFACT] = {
             **predictor, 'kind': 'share', 'sources': [*(p for p in predictor['sources'] if p != entry), *sources('src/share/java')],
-            'forbidden': ('pbmap/PbMap',),
+            'forbidden': ('contour/Contour',),
         }
     return editions
 
@@ -131,7 +131,7 @@ def build_all(out, only=None, target_id=None, *, include_share=False):
     sdk.require(only is None or only in all_recipes, f'unknown artifact {only!r}; choose {", ".join(all_recipes)}')
     home, compiler = sdk.jdk(target.java)
     classpath = sdk.verify_sdk(target)
-    with tempfile.TemporaryDirectory(prefix='pbmap-build-') as scratch:
+    with tempfile.TemporaryDirectory(prefix='contour-build-') as scratch:
         return {name: build(name, recipe, target, home, compiler, classpath, out, Path(scratch))
                 for name, recipe in all_recipes.items() if only in (None, name)}
 
@@ -147,19 +147,19 @@ def witness_libraries(target):
 
 def share_witness(target, fixture, artifacts):
     sdk.require(target.id == SHARE_TARGET, f'the share witness requires {SHARE_TARGET}')
-    with tempfile.TemporaryDirectory(prefix='pbmap-share-witness-') as scratch:
+    with tempfile.TemporaryDirectory(prefix='contour-share-witness-') as scratch:
         out = Path(scratch) / 'classes'
         home, _ = sdk.jdk(target.java)
         jar = artifacts / SHARE_ARTIFACT / 'mod.jar'
         sdk.require(jar.is_file() and sdk.sha256(jar) == sdk.load(jar.with_name('manifest.json'))['sha256'],
                     f'build {SHARE_ARTIFACT} before running the witness')
         libraries = witness_libraries(target)
-        print('Testing the PBMap snapshot JAR…', flush=True)
+        print('Testing the Contour snapshot JAR…', flush=True)
         compile_sources(home, javac_flags(target.java), sources('tests/share/java'), [jar, *libraries], out)
         classpath = os.pathsep.join(map(str, [out, jar, *libraries]))
         args = [str(Path(fixture).resolve())] if fixture else []
         env = {key: value for key, value in os.environ.items() if key not in sdk.INHERITED}
-        done = subprocess.run([home / 'bin/java', '-classpath', classpath, 'pbmap.map.ShareWitness', *args],
+        done = subprocess.run([home / 'bin/java', '-classpath', classpath, 'contour.map.ShareWitness', *args],
                               cwd=scratch, env=env, timeout=360, check=False)
         sdk.require(done.returncode == 0, f'share witness failed ({done.returncode})')
 
@@ -171,7 +171,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--only', metavar='NAME', help=f'build one artifact (optional ATM10 edition: {SHARE_ARTIFACT})')
     mode.add_argument('--share-witness', nargs='?', const='', metavar='FIXTURE',
-                      help='run snapshot edge checks or, with FIXTURE, publish it to the receiver at PBMAP_TEST_API')
+                      help='run snapshot edge checks or, with FIXTURE, publish it to the receiver at CONTOUR_TEST_API')
     args = parser.parse_args(argv)
     if args.share_witness is not None:
         share_witness(sdk.load_target(args.target), args.share_witness, args.out)

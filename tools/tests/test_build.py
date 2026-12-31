@@ -10,12 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import build
 import sdk
 
-RECIPE = {'mixins': {'x.mixins.json': 'pbmap/mixin'}, 'forbidden': ('pbmap/other/',)}
+RECIPE = {'mixins': {'x.mixins.json': 'contour/mixin'}, 'forbidden': ('contour/other/',)}
 
 
 class ArchiveTest(unittest.TestCase):
     def test_same_members_give_the_same_bytes_in_any_order(self):
-        members = {'pbmap/B.class': b'two', 'META-INF/MANIFEST.MF': b'one', 'pbmap/A.class': b'three' * 400}
+        members = {'contour/B.class': b'two', 'META-INF/MANIFEST.MF': b'one', 'contour/A.class': b'three' * 400}
         with tempfile.TemporaryDirectory() as scratch:
             first, second = Path(scratch) / 'first.jar', Path(scratch) / 'second.jar'
             build.archive(first, members)
@@ -28,15 +28,15 @@ class ArchiveTest(unittest.TestCase):
 
 class CheckTest(unittest.TestCase):
     def members(self, listed, **extra):
-        return {'x.mixins.json': json.dumps({'mixins': listed}).encode(), 'pbmap/mixin/OneMixin.class': b'',
-                'pbmap/mixin/OneMixin$Inner.class': b'', 'pbmap/mixin/deeper/Other.class': b'', **extra}
+        return {'x.mixins.json': json.dumps({'mixins': listed}).encode(), 'contour/mixin/OneMixin.class': b'',
+                'contour/mixin/OneMixin$Inner.class': b'', 'contour/mixin/deeper/Other.class': b'', **extra}
 
     def test_accepts_a_config_that_lists_exactly_the_package(self):
         build.check('x', RECIPE, self.members(['OneMixin']))
 
     def test_refuses_a_mixin_class_the_config_does_not_list(self):
         with self.assertRaisesRegex(sdk.BuildError, 'TwoMixin'):
-            build.check('x', RECIPE, self.members(['OneMixin'], **{'pbmap/mixin/TwoMixin.class': b''}))
+            build.check('x', RECIPE, self.members(['OneMixin'], **{'contour/mixin/TwoMixin.class': b''}))
 
     def test_refuses_a_listed_mixin_with_no_class(self):
         with self.assertRaisesRegex(sdk.BuildError, 'Gone'):
@@ -44,11 +44,11 @@ class CheckTest(unittest.TestCase):
 
     def test_refuses_a_member_of_another_artifact(self):
         with self.assertRaisesRegex(sdk.BuildError, 'belongs to another artifact'):
-            build.check('x', RECIPE, self.members(['OneMixin'], **{'pbmap/other/Other.class': b''}))
+            build.check('x', RECIPE, self.members(['OneMixin'], **{'contour/other/Other.class': b''}))
 
     def test_refuses_a_class_that_refers_to_another_artifact(self):
         with self.assertRaisesRegex(sdk.BuildError, 'refers to'):
-            build.check('x', RECIPE, self.members(['OneMixin'], **{'pbmap/Product.class': b'..pbmap/other/Other..'}))
+            build.check('x', RECIPE, self.members(['OneMixin'], **{'contour/Product.class': b'..contour/other/Other..'}))
 
 
 class RecipeTest(unittest.TestCase):
@@ -61,7 +61,7 @@ class RecipeTest(unittest.TestCase):
                 inputs = sdk.load(target.inputs)
                 for jar in inputs['game']:
                     self.assertEqual(jar['sha256'], inputs['libraries'][jar['path']])
-                self.assertEqual(list(build.recipes(target.id)), [f'pbmap-{target_id}'])
+                self.assertEqual(list(build.recipes(target.id)), [f'contour-{target_id}'])
 
 
 if __name__ == '__main__':

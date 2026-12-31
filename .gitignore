@@ -12,8 +12,8 @@ __pycache__/
 *.tgz
 *.7z
 
-# Keys and credentials. pbmap-share holds the key that manages a world's shared map.
-pbmap-share/
+# Keys and credentials. contour-share holds the key that manages a world's shared map.
+contour-share/
 .env
 .env.*
 *.pem
