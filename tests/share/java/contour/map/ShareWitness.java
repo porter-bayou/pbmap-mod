@@ -774,12 +774,12 @@ public final class ShareWitness {
         }
 
         var sparse = new Snapshot.Coverage(new Snapshot.Scope(-1, -1, 1, 1), List.of(new TilePos(1, -1), new TilePos(-1, 1)));
-        var out = new Snapshot.Writer(sparse);
+        var out = new Snapshot.Writer(sparse, 144, -96);
         var surface = surface(true);
         for (int i = 0; i < sparse.count(); i++) out.tile(terrain(sparse.tile(i)), i == 2 ? surface : null);
         out.pin(1, "mod:a", POSSIBLE, false, 0, point(600, -3));
         out.pin(2, "mod:a", SURE, true, 0, point(-2, 600));
-        var body = header(out.finish(() -> false), sparse, "mod:a");
+        var body = header(out.finish(() -> false), sparse, 144, -96, "mod:a");
         section(body, sparse.tile(0), null, 0, 0);
         section(body, sparse.tile(1), null, 1, 0);
         pin(body, 600, -3, 0);
@@ -788,7 +788,9 @@ public final class ShareWitness {
         if (body.getShort() != 0) throw new AssertionError();
         padding(body);
         if (body.hasRemaining()) throw new AssertionError();
-        System.out.println("Checked selection bounds, exact unions, holes, tile limits and PBEX v4 order.");
+        expect(IllegalArgumentException.class, () -> new Snapshot.Writer(sparse, 30_000_001, 0));
+        expect(IllegalArgumentException.class, () -> new Snapshot.Writer(sparse, 0, -30_000_001));
+        System.out.println("Checked selection bounds, exact unions, holes, tile limits and PBEX v6 order.");
     }
 
     private static void gatekeepers() throws Exception {
@@ -804,16 +806,16 @@ public final class ShareWitness {
         }
         out.pin(0, portal, SURE, true, 4, point(5000, 1));
         out.pin(0, portal, SURE, true, 0, point(1, 1));
-        var plain = header(3, out.finish(() -> false), one, portal);
+        var plain = header(6, out.finish(() -> false), one, 0, 0, portal);
         section(plain, tile, null, 1, 1);
         pin(plain, 1, 1, 1);
         if (plain.getShort() != 0) throw new AssertionError();
         padding(plain);
-        if (plain.hasRemaining()) throw new AssertionError("A name on a pin outside the share must not change its version.");
+        if (plain.hasRemaining()) throw new AssertionError("A pin outside the share must not be emitted.");
 
         out.pin(0, "mod:a", SURE, false, 0, point(2, 2));
         out.pin(0, portal, SURE, true, 4, point(58, 29));
-        var named = header(5, out.finish(() -> false), one, "eternal_starlight:portal_ruins_common", "mod:a");
+        var named = header(6, out.finish(() -> false), one, 0, 0, "eternal_starlight:portal_ruins_common", "mod:a");
         section(named, tile, null, 3, 2);
         pin(named, 1, 1, 1);
         pin(named, 2, 2, 3);
@@ -827,7 +829,7 @@ public final class ShareWitness {
         for (int i = 0; i < sparse.count(); i++) last.tile(terrain(sparse.tile(i)), null);
         for (int i = 0; i < 2047; i++) last.pin(1, portal, SURE, false, 0, point(1024, 0));
         last.pin(1, portal, SURE, true, 18, point(1024, 0));
-        var body = header(5, last.finish(() -> false), sparse, portal);
+        var body = header(6, last.finish(() -> false), sparse, 0, 0, portal);
         section(body, sparse.tile(0), null, 0, 0);
         section(body, sparse.tile(1), null, 2048, 1);
         for (int i = 0; i < 2048; i++) pin(body, 1024, 0, 1);
@@ -980,16 +982,21 @@ public final class ShareWitness {
     private static BoundingBox point(int x, int z) { return new BoundingBox(x, 0, z, x, 1, z); }
 
     private static ByteBuffer header(byte[] bytes, Snapshot.Coverage coverage, String... names) {
-        return header(coverage.extras().isEmpty() ? 3 : 4, bytes, coverage, names);
+        return header(6, bytes, coverage, 0, 0, names);
     }
 
-    private static ByteBuffer header(int version, byte[] bytes, Snapshot.Coverage coverage, String... names) {
+    private static ByteBuffer header(byte[] bytes, Snapshot.Coverage coverage, int spawnX, int spawnZ, String... names) {
+        return header(6, bytes, coverage, spawnX, spawnZ, names);
+    }
+
+    private static ByteBuffer header(int version, byte[] bytes, Snapshot.Coverage coverage, int spawnX, int spawnZ, String... names) {
         var body = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         var base = coverage.base();
         var extras = coverage.extras();
         if (body.getInt() != 0x58454250 || body.getShort() != version || body.getShort() != names.length
                 || body.getInt() != base.x() || body.getInt() != base.z()
                 || body.getShort() != base.width() || body.getShort() != base.height()) throw new AssertionError("Invalid PBEX header.");
+        if (version >= 6 && (body.getInt() != spawnX || body.getInt() != spawnZ)) throw new AssertionError("Invalid spawn coordinates.");
         if (version != 3) {
             if (body.getShort() != extras.size() || body.getShort() != 0) throw new AssertionError("Invalid extra tile count.");
             for (var tile : extras) {

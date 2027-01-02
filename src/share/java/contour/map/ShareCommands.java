@@ -48,7 +48,8 @@ public final class ShareCommands {
     @FunctionalInterface interface Pause { void run() throws InterruptedException; }
     @FunctionalInterface interface Capture { byte[] run(Snapshot.Coverage coverage, Consumer<ShareStage> progress) throws IOException; }
     @FunctionalInterface interface Draw {
-        byte[] run(ServerLevel level, Snapshot.Coverage coverage, BooleanSupplier stopping, IntConsumer progress) throws IOException;
+        byte[] run(ServerLevel level, Snapshot.Coverage coverage, int spawnX, int spawnZ, BooleanSupplier stopping, IntConsumer progress)
+                throws IOException;
     }
     @FunctionalInterface private interface Work { Component run() throws IOException, GeneralSecurityException, InterruptedException; }
     private final Function<KeyPair, ShareClient> clients;
@@ -382,7 +383,7 @@ public final class ShareCommands {
             if (plain && stage.logged()) tell(source, job, stage.line());
         };
         return update(identity, clients.apply(identity.key), request, x, z, plain, text -> say(source, job.requester, text),
-                (coverage, shown) -> draw.run(level, coverage, () -> stopping(level), steps(coverage.count(), shown)),
+                (coverage, shown) -> draw.run(level, coverage, x, z, () -> stopping(level), steps(coverage.count(), shown)),
                 () -> pause(source, job, "An earlier upload with a different area may still finish. Contour will check again in "
                         + UPLOAD_LIFETIME_SECONDS + " seconds. Run /contour stop to cancel."),
                 () -> beginCommit(level), progress);

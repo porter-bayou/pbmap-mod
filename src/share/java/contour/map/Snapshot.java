@@ -36,8 +36,8 @@ final class Snapshot {
     private static final int MAX_TILE_PINS = 2048, MAX_PINS = 65536, MAX_NAMES = 8192, EDGE = MapCommand.FARTHEST;
     private static final int MIN_TILE = -EDGE / TilePos.BLOCKS, MAX_TILE = (EDGE - TilePos.BLOCKS + 1) / TilePos.BLOCKS;
     static final int MIN_BLOCK = MIN_TILE * TilePos.BLOCKS, MAX_BLOCK = MAX_TILE * TilePos.BLOCKS + TilePos.BLOCKS - 1;
-    private static final int HEADER_BYTES = 20, EXTRAS_HEADER_BYTES = 4, EXTRA_BYTES = 8, TILE_HEADER_BYTES = 12, PIN_BYTES = 12;
-    private static final int DENSE_VERSION = 3, SPARSE_VERSION = 4, NAMED_VERSION = 5;
+    private static final int HEADER_BYTES = 20, SPAWN_BYTES = 8, EXTRAS_HEADER_BYTES = 4, EXTRA_BYTES = 8, TILE_HEADER_BYTES = 12, PIN_BYTES = 12;
+    private static final int SPAWN_VERSION = 6;
     /** Version 5 puts a pin's Gatekeeper above its index in the saved list; {@link #MAX_TILE_PINS} fits below. */
     private static final int GATEKEEPER_SHIFT = 11;
     private static final Comparator<TilePos> ROW_ORDER = Comparator.comparingInt(TilePos::z).thenComparingInt(TilePos::x);
@@ -126,12 +126,13 @@ final class Snapshot {
         }
     }
 
-    static byte[] capture(ServerLevel level, Coverage coverage, BooleanSupplier stopping, IntConsumer progress) throws IOException {
+    static byte[] capture(ServerLevel level, Coverage coverage, int spawnX, int spawnZ, BooleanSupplier stopping, IntConsumer progress)
+            throws IOException {
         check(stopping);
         var predictor = new AreaPredictor(level);
         var saved = new GameSavedLand(level, stopping);
         var regions = saved.regions();
-        var out = new Writer(coverage);
+        var out = new Writer(coverage, spawnX, spawnZ);
         List<Candidate> candidates = new ArrayList<>();
         int[] end = new int[coverage.count()];
         Snapshot.<Input, Result>runPipeline(end.length, workers(end.length), stopping, i -> {
@@ -294,18 +295,22 @@ final class Snapshot {
 
     static final class Writer {
         private final Coverage coverage;
+        private final int spawnX, spawnZ;
         private final Tile[] tiles;
         private final TreeMap<String, Integer> structures = new TreeMap<>();
         private final Set<String> resources = new HashSet<>();
-        private int written, pins, namesBytes, size = HEADER_BYTES;
+        private int written, pins, namesBytes, size = HEADER_BYTES + SPAWN_BYTES + EXTRAS_HEADER_BYTES;
         private int predictedPins;
-        private boolean named;
 
-        Writer(Coverage coverage) {
+        Writer(Coverage coverage) { this(coverage, 0, 0); }
+
+        Writer(Coverage coverage, int spawnX, int spawnZ) {
+            if (spawnX < -EDGE || spawnX > EDGE || spawnZ < -EDGE || spawnZ > EDGE) throw new IllegalArgumentException();
             this.coverage = coverage;
+            this.spawnX = spawnX;
+            this.spawnZ = spawnZ;
             tiles = new Tile[coverage.count()];
-            int extras = coverage.extras().size();
-            if (extras > 0) size += EXTRAS_HEADER_BYTES + extras * EXTRA_BYTES;
+            size += coverage.extras().size() * EXTRA_BYTES;
         }
 
         private void predicted(Result result) throws IOException {
@@ -349,10 +354,6 @@ final class Snapshot {
                 reserve(aligned(next) - aligned(namesBytes));
                 namesBytes = next;
             }
-            if (gatekeeper != 0 && !named) {
-                if (coverage.extras().isEmpty()) reserve(EXTRAS_HEADER_BYTES);
-                named = true;
-            }
             reserve(PIN_BYTES + (saved && tile.saved % 2 == 0 ? 4 : 0));
             tile.pins.add(new Pin(name, x, z, sure, saved, gatekeeper));
             if (saved) tile.saved++;
@@ -381,13 +382,11 @@ final class Snapshot {
             var body = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
             var base = coverage.base();
             var extras = coverage.extras();
-            int version = named ? NAMED_VERSION : extras.isEmpty() ? DENSE_VERSION : SPARSE_VERSION;
-            body.put(MAGIC).putShort((short)version).putShort((short)structures.size());
+            body.put(MAGIC).putShort((short)SPAWN_VERSION).putShort((short)structures.size());
             body.putInt(base.x()).putInt(base.z()).putShort((short)base.width()).putShort((short)base.height());
-            if (version != DENSE_VERSION) {
-                body.putShort((short)extras.size()).putShort((short)0);
-                for (TilePos tile : extras) body.putInt(tile.x()).putInt(tile.z());
-            }
+            body.putInt(spawnX).putInt(spawnZ);
+            body.putShort((short)extras.size()).putShort((short)0);
+            for (TilePos tile : extras) body.putInt(tile.x()).putInt(tile.z());
             int index = 0;
             for (var entry : structures.entrySet()) {
                 entry.setValue(index++);

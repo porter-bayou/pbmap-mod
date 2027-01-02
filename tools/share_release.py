@@ -29,9 +29,9 @@ Back up your world before installation. Contour records the TerraBlender region 
 so that it can keep that order on future starts. It cannot reconstruct the order of earlier starts.
 
 Anyone with the link can see above-ground builds in the area that you share. The snapshot shows saved
-surface colors where available and predicted terrain elsewhere. It also includes biomes and approximate
-structure pins. The game may skip structures marked as possible. The snapshot does not include your seed,
-world save, player positions or exact spawn coordinates.
+surface colors where available and predicted terrain elsewhere. It also includes biomes, approximate
+structure pins and world spawn coordinates. The game may skip structures marked as possible. The snapshot
+does not include your seed, world save or player positions.
 
 As a level 4 operator, run `/contour share` in chat, in the server console or over RCON. The reply is your map
 link. Contour then generates a map that covers 4,096 blocks per side around spawn, uploads it and tells you when

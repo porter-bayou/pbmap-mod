@@ -52,7 +52,8 @@ final class CommandWitness {
     private static final class Fixture implements AutoCloseable {
         final Receiver receiver = new Receiver();
         final List<Snapshot.Coverage> drawn = new CopyOnWriteArrayList<>();
-        final ShareCommands commands = new ShareCommands(key -> new ShareClient(key, receiver.api), (level, coverage, stopping, progress) -> {
+        final ShareCommands commands = new ShareCommands(key -> new ShareClient(key, receiver.api),
+                (level, coverage, spawnX, spawnZ, stopping, progress) -> {
             drawn.add(coverage);
             progress.accept(coverage.count());
             return DRAWN;
@@ -355,7 +356,8 @@ final class CommandWitness {
         Runnable hold = () -> { reached.release(); resume.acquireUninterruptibly(); };
         try (var receiver = new Receiver()) {
             receiver.arrived = path -> { if (path.equals(STATUS) || path.equals(SHARE)) hold.run(); };
-            var commands = new ShareCommands(key -> new ShareClient(key, receiver.api), (level, coverage, stopping, progress) -> {
+            var commands = new ShareCommands(key -> new ShareClient(key, receiver.api),
+                    (level, coverage, spawnX, spawnZ, stopping, progress) -> {
                 hold.run();
                 for (int i = 1; i <= coverage.count(); i++) {
                     progress.accept(i);

@@ -5,7 +5,7 @@
 Porter Bayou Contour is a free server mod for All the Mods 10.
 Install it and run one command to get a link to a map of your world's biomes and structures.
 
-**[Download Contour 0.1.0](https://porterbayou.com/contour)** or [see an example map](https://porterbayou.com/atm-map).
+**[Download Contour 0.1.1](https://porterbayou.com/contour)** or [see an example map](https://porterbayou.com/atm-map).
 
 ![How Contour works. 1: Put the JAR in your server's mods folder. 2: Run /contour share, then open the link in the reply. 3: Pass a check on that page. 4: Your map opens on the same page.](docs/how-contour-works.png)
 
@@ -93,13 +93,13 @@ Anyone with the link can see:
 - the saved surface in explored areas and predicted terrain everywhere else
 - biomes
 - approximate structure pins
+- world spawn coordinates
 
 The map does not include:
 
 - your seed
 - your world save
 - player positions
-- exact spawn coordinates
 
 **Sure** pins are solid. Minecraft has recorded a structure at that spot, or Contour predicts one there. **Possible** pins are dashed rings. There may be a structure nearby or none at all.
 
@@ -116,7 +116,7 @@ Two All the Mods 10 worlds with the same seed can have biomes and structures in 
 Compare the SHA-256 of your file with this value, which is also in the release's `SHA256SUMS`.
 
 ```text
-58fcf40b3e7e48fbc104907005c05594d96adb1192eb5d90a5b200dd5e06fd00  contour-0.1.0+mc1.21.1-neoforge.jar
+2a86207d5c1fc209e8094fca4b362688204b91ae058e8020b668fb75f1016ca2  contour-0.1.1+mc1.21.1-neoforge.jar
 ```
 
 To get the SHA-256 of your file, run the command for your system in the folder that holds the file.
@@ -124,19 +124,19 @@ To get the SHA-256 of your file, run the command for your system in the folder t
 macOS:
 
 ```sh
-shasum -a 256 contour-0.1.0+mc1.21.1-neoforge.jar
+shasum -a 256 contour-0.1.1+mc1.21.1-neoforge.jar
 ```
 
 Linux:
 
 ```sh
-sha256sum contour-0.1.0+mc1.21.1-neoforge.jar
+sha256sum contour-0.1.1+mc1.21.1-neoforge.jar
 ```
 
 Windows PowerShell:
 
 ```powershell
-Get-FileHash contour-0.1.0+mc1.21.1-neoforge.jar -Algorithm SHA256
+Get-FileHash contour-0.1.1+mc1.21.1-neoforge.jar -Algorithm SHA256
 ```
 
 ## Help
